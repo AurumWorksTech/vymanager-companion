@@ -7,6 +7,7 @@ The app talks to VyManager's REST API with an API token. It is for quick status 
 ## Features
 
 - Connect to a VyManager server with its URL and an API token
+  - Enter the public frontend URL (the app probes `/api` when the root is not the API) or the backend URL on port 8000
 - Browse sites and instances visible to the token
 - Connection status, VyOS version, host and instance details
 - Interface list with description, type, RX/TX counters, drops and errors

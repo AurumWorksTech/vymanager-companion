@@ -88,7 +88,22 @@ class VyApi(
 ) {
     val baseUrl: String = normalizeBaseUrl(rawBaseUrl)
 
-    fun sites(): List<Site> = parseSites(getArray("/session/sites"))
+    private var apiBase: String = baseUrl
+
+    fun sites(): List<Site> {
+        return try {
+            parseSites(getArray("/session/sites"))
+        } catch (e: VyApiException) {
+            // A reverse-proxied VyManager serves the API under /api; the
+            // backend port (8000) serves it at the root. Probe once.
+            if (e.code == 404 && !apiBase.endsWith("/api")) {
+                apiBase = "$baseUrl/api"
+                parseSites(getArray("/session/sites"))
+            } else {
+                throw e
+            }
+        }
+    }
 
     fun instances(siteId: String): List<VyInstance> =
         parseInstances(getArray("/session/sites/${encode(siteId)}/instances"))
@@ -121,7 +136,7 @@ class VyApi(
     private fun request(path: String, instanceId: String?): String {
         if (token.isBlank()) throw VyApiException(401, "No API token configured")
         val builder = Request.Builder()
-            .url(baseUrl + path)
+            .url(apiBase + path)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
         if (!instanceId.isNullOrBlank()) builder.header("X-VyOS-Instance-Id", instanceId)
