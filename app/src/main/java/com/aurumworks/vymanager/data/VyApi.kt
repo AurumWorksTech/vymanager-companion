@@ -95,8 +95,11 @@ class VyApi(
             parseSites(getArray("/session/sites"))
         } catch (e: VyApiException) {
             // A reverse-proxied VyManager serves the API under /api; the
-            // backend port (8000) serves it at the root. Probe once.
-            if (e.code == 404 && !apiBase.endsWith("/api")) {
+            // backend port (8000) serves it at the root. The frontend can also
+            // answer an unknown path with its HTML shell (HTTP 200), which
+            // surfaces here as "not JSON" rather than 404, so probe once on
+            // both 404 and a non-JSON response.
+            if ((e.code == 404 || e.code == 0) && !apiBase.endsWith("/api")) {
                 apiBase = "$baseUrl/api"
                 parseSites(getArray("/session/sites"))
             } else {
@@ -125,7 +128,14 @@ class VyApi(
 
     private fun getArray(path: String): JSONArray {
         val body = request(path, null)
-        return JSONArray(body)
+        return try {
+            JSONArray(body)
+        } catch (_: org.json.JSONException) {
+            throw VyApiException(
+                0,
+                "Server returned HTML instead of JSON. Check that this is the VyManager URL and that /api reaches the API (or use the backend on port 8000).",
+            )
+        }
     }
 
     private fun getObject(path: String, instanceId: String): JSONObject {
