@@ -1,5 +1,6 @@
 package com.aurumworks.vymanager.data
 
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -81,6 +82,82 @@ data class InterfacesPayload(
     val total: Int,
 )
 
+data class DiskUsage(
+    val filesystem: String,
+    val size: String?,
+    val used: String?,
+    val available: String?,
+    val usePercent: String?,
+)
+
+data class SystemHealth(
+    val version: String? = null,
+    val hardwareVendor: String? = null,
+    val hardwareModel: String? = null,
+    val releaseTrain: String? = null,
+    val uptime: String? = null,
+    val load1: Double? = null,
+    val load5: Double? = null,
+    val load15: Double? = null,
+    val memoryTotal: String? = null,
+    val memoryUsed: String? = null,
+    val memoryFree: String? = null,
+    val disks: List<DiskUsage> = emptyList(),
+)
+
+data class WireGuardPeer(
+    val name: String,
+    val publicKey: String? = null,
+    val allowedIps: List<String> = emptyList(),
+    val endpoint: String? = null,
+    val description: String? = null,
+    val disabled: Boolean = false,
+    val persistentKeepalive: String? = null,
+)
+
+data class WireGuardPeerStatus(
+    val publicKey: String? = null,
+    val latestHandshake: String? = null,
+    val handshakeSeconds: Long? = null,
+    val transferRx: String? = null,
+    val transferTx: String? = null,
+    val endpoint: String? = null,
+)
+
+data class WireGuardInterface(
+    val name: String,
+    val description: String? = null,
+    val addresses: List<String> = emptyList(),
+    val port: String? = null,
+    val disabled: Boolean = false,
+    val peerCount: Int = 0,
+    val peers: List<WireGuardPeer> = emptyList(),
+    val livePeers: Map<String, WireGuardPeerStatus> = emptyMap(),
+    val statusError: String? = null,
+)
+
+data class DhcpLease(
+    val ipAddress: String,
+    val macAddress: String,
+    val state: String,
+    val leaseStart: String? = null,
+    val leaseExpiration: String? = null,
+    val remaining: String? = null,
+    val pool: String? = null,
+    val hostname: String? = null,
+    val origin: String? = null,
+)
+
+data class FirewallRuleCounter(
+    val family: String,
+    val chain: String,
+    val custom: Boolean,
+    val rule: String,
+    val action: String,
+    val packets: Long,
+    val bytes: Long,
+)
+
 class VyApi(
     rawBaseUrl: String,
     private val token: String,
@@ -125,6 +202,38 @@ class VyApi(
 
     fun powerStatus(instanceId: String): PowerStatus =
         parsePower(getObject("/vyos/power/status", instanceId))
+
+    fun wireGuard(instanceId: String): List<WireGuardInterface> {
+        val raw = parseWireGuard(getObject("/vyos/vpn/wireguard/config", instanceId))
+        return raw.map { iface ->
+            val result = runCatching {
+                parseWireGuardStatus(
+                    getObject("/vyos/vpn/wireguard/interface/${encode(iface.name)}/status", instanceId)
+                )
+            }
+            val live = result.getOrDefault(emptyMap())
+            iface.copy(
+                livePeers = live,
+                statusError = result.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    fun dhcpLeases(instanceId: String): List<DhcpLease> =
+        parseDhcp(getObject("/vyos/dhcp-server/leases", instanceId))
+
+    fun firewallStatistics(instanceId: String): List<FirewallRuleCounter> =
+        parseFirewall(getObject("/vyos/show/firewall-statistics", instanceId))
+
+    fun healthStream(instanceId: String): Call {
+        val req = Request.Builder()
+            .url("$apiBase/vyos/show/stream?interest=system-info")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "text/event-stream")
+            .header("X-VyOS-Instance-Id", instanceId)
+            .build()
+        return streamClient.newCall(req)
+    }
 
     private fun getArray(path: String): JSONArray {
         val body = request(path, null)
@@ -183,6 +292,11 @@ class VyApi(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+        private val streamClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
 
         fun normalizeBaseUrl(raw: String): String {
@@ -313,6 +427,174 @@ class VyApi(
             scheduledBy = o.stringOrNull("scheduled_by_name") ?: o.stringOrNull("scheduled_by"),
             cancelled = o.optBoolean("cancelled", false),
         )
+
+        fun parseHealth(o: JSONObject): SystemHealth {
+            val memory = o.optJSONObject("memory") ?: JSONObject()
+            val version = o.optJSONObject("version") ?: JSONObject()
+            val load = o.optJSONObject("load") ?: JSONObject()
+            val diskArray = o.optJSONArray("disk") ?: JSONArray()
+            val disks = ArrayList<DiskUsage>(diskArray.length())
+            for (i in 0 until diskArray.length()) {
+                val item = diskArray.optJSONObject(i) ?: continue
+                val fs = item.optString("filesystem")
+                if (fs.isBlank()) continue
+                disks.add(
+                    DiskUsage(
+                        filesystem = fs,
+                        size = item.stringOrNull("size"),
+                        used = item.stringOrNull("used"),
+                        available = item.stringOrNull("available"),
+                        usePercent = item.stringOrNull("use_percent"),
+                    )
+                )
+            }
+            return SystemHealth(
+                version = version.stringOrNull("version"),
+                hardwareVendor = version.stringOrNull("hardware_vendor"),
+                hardwareModel = version.stringOrNull("hardware_model"),
+                releaseTrain = version.stringOrNull("release_train"),
+                uptime = load.stringOrNull("uptime"),
+                load1 = load.doubleOrNull("load_1min"),
+                load5 = load.doubleOrNull("load_5min"),
+                load15 = load.doubleOrNull("load_15min"),
+                memoryTotal = memory.stringOrNull("total"),
+                memoryUsed = memory.stringOrNull("used"),
+                memoryFree = memory.stringOrNull("free"),
+                disks = disks,
+            )
+        }
+
+        fun parseWireGuard(o: JSONObject): List<WireGuardInterface> {
+            val root = o.optJSONObject("data") ?: o
+            val array = root.optJSONArray("interfaces") ?: JSONArray()
+            val result = ArrayList<WireGuardInterface>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val name = item.optString("name")
+                if (name.isBlank()) continue
+                val peersArray = item.optJSONArray("peers") ?: JSONArray()
+                val peers = ArrayList<WireGuardPeer>(peersArray.length())
+                for (j in 0 until peersArray.length()) {
+                    val p = peersArray.optJSONObject(j) ?: continue
+                    val allowed = ArrayList<String>()
+                    val allowedArray = p.optJSONArray("allowed_ips") ?: JSONArray()
+                    for (k in 0 until allowedArray.length()) {
+                        allowedArray.optString(k).takeIf { it.isNotBlank() }?.let { allowed.add(it) }
+                    }
+                    val address = p.stringOrNull("address")
+                    val port = p.stringOrNull("port")
+                    val endpoint = when {
+                        address == null -> null
+                        port == null -> address
+                        else -> "$address:$port"
+                    }
+                    peers.add(
+                        WireGuardPeer(
+                            name = p.optString("name").ifBlank { "peer-${j + 1}" },
+                            publicKey = p.stringOrNull("public_key"),
+                            allowedIps = allowed,
+                            endpoint = endpoint,
+                            description = p.stringOrNull("description"),
+                            disabled = p.optBoolean("disabled", false),
+                            persistentKeepalive = p.stringOrNull("persistent_keepalive"),
+                        )
+                    )
+                }
+                val addresses = ArrayList<String>()
+                val addrArray = item.optJSONArray("addresses") ?: JSONArray()
+                for (k in 0 until addrArray.length()) {
+                    addrArray.optString(k).takeIf { it.isNotBlank() }?.let { addresses.add(it) }
+                }
+                result.add(
+                    WireGuardInterface(
+                        name = name,
+                        description = item.stringOrNull("description"),
+                        addresses = addresses,
+                        port = item.stringOrNull("port"),
+                        disabled = item.optBoolean("disabled", false),
+                        peerCount = item.optInt("peer_count", peers.size),
+                        peers = peers,
+                    )
+                )
+            }
+            return result
+        }
+
+        fun parseWireGuardStatus(o: JSONObject): Map<String, WireGuardPeerStatus> {
+            val root = o.optJSONObject("data") ?: o
+            val peers = root.optJSONObject("peers") ?: JSONObject()
+            val result = HashMap<String, WireGuardPeerStatus>()
+            val keys = peers.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = peers.optJSONObject(key) ?: continue
+                val handshakeSeconds = item.opt("latest_handshake_seconds")?.let {
+                    when (it) {
+                        is Number -> it.toLong()
+                        is String -> it.toLongOrNull()
+                        else -> null
+                    }
+                }
+                result[key] = WireGuardPeerStatus(
+                    publicKey = item.stringOrNull("public_key") ?: key,
+                    latestHandshake = item.stringOrNull("latest_handshake"),
+                    handshakeSeconds = handshakeSeconds,
+                    transferRx = item.stringOrNull("transfer_rx"),
+                    transferTx = item.stringOrNull("transfer_tx"),
+                    endpoint = item.stringOrNull("endpoint"),
+                )
+            }
+            return result
+        }
+
+        fun parseDhcp(o: JSONObject): List<DhcpLease> {
+            val array = o.optJSONArray("leases") ?: JSONArray()
+            val result = ArrayList<DhcpLease>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val ip = item.optString("ip_address")
+                if (ip.isBlank()) continue
+                result.add(
+                    DhcpLease(
+                        ipAddress = ip,
+                        macAddress = item.optString("mac_address"),
+                        state = item.optString("state"),
+                        leaseStart = item.stringOrNull("lease_start"),
+                        leaseExpiration = item.stringOrNull("lease_expiration"),
+                        remaining = item.stringOrNull("remaining"),
+                        pool = item.stringOrNull("pool"),
+                        hostname = item.stringOrNull("hostname"),
+                        origin = item.stringOrNull("origin"),
+                    )
+                )
+            }
+            return result
+        }
+
+        fun parseFirewall(o: JSONObject): List<FirewallRuleCounter> {
+            val array = o.optJSONArray("rules") ?: JSONArray()
+            val result = ArrayList<FirewallRuleCounter>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                result.add(
+                    FirewallRuleCounter(
+                        family = item.optString("family"),
+                        chain = item.optString("chain"),
+                        custom = item.optBoolean("custom", false),
+                        rule = item.optString("rule"),
+                        action = item.optString("action"),
+                        packets = item.optLong("packets"),
+                        bytes = item.optLong("bytes"),
+                    )
+                )
+            }
+            return result
+        }
+
+        private fun JSONObject.doubleOrNull(key: String): Double? {
+            if (!has(key) || isNull(key)) return null
+            return optDouble(key).takeIf { !it.isNaN() }
+        }
 
         private fun JSONObject.stringOrNull(key: String): String? {
             if (!has(key) || isNull(key)) return null

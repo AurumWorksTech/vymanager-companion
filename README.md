@@ -10,7 +10,11 @@ The app talks to VyManager's REST API with an API token. It is for quick status 
   - Enter the public frontend URL (the app probes `/api` when the root is not the API) or the backend URL on port 8000
 - Browse sites and instances visible to the token
 - Connection status, VyOS version, host and instance details
+- **Health**: live system version/hardware, uptime, load, memory, and disk from the VyManager SSE stream
 - Interface list with description, type, RX/TX counters, drops and errors
+- **WireGuard**: configured interfaces and peers, live handshake times, transfer totals, endpoints and online state
+- **DHCP**: active leases with hostname, IP, MAC, pool, state and expiry
+- **Firewall**: read-only top rule counters by packets/bytes
 - Hardware sensor readings when the router exposes them
 - Scheduled reboot/poweroff status
 - "Open VyManager" for any configuration or editing

@@ -88,4 +88,62 @@ class VyJsonTest {
         assertEquals("reboot", power.actionType)
         assertFalse(power.cancelled)
     }
+
+    @Test
+    fun parsesHealthPayload() {
+        val health = VyApi.parseHealth(
+            JSONObject(
+                """{"memory":{"total":"11.4 GB","used":"1.0 GB","free":"10.4 GB"},"version":{"version":"2026.11","hardware_vendor":"Tianbei","hardware_model":"N1 PRO","release_train":"scutum"},"disk":[{"filesystem":"/dev/sda3","size":"234 GB","used":"43 GB","available":"191 GB","use_percent":"20%"}],"load":{"uptime":"2w 4d","load_1min":8.0,"load_5min":6.5,"load_15min":3.2}}"""
+            )
+        )
+        assertEquals("2026.11", health.version)
+        assertEquals("Tianbei N1 PRO", "${health.hardwareVendor} ${health.hardwareModel}")
+        assertEquals(8.0, health.load1!!, 0.01)
+        assertEquals("11.4 GB", health.memoryTotal)
+        assertEquals(1, health.disks.size)
+        assertEquals("20%", health.disks[0].usePercent)
+    }
+
+    @Test
+    fun parsesWireGuardConfigAndStatus() {
+        val interfaces = VyApi.parseWireGuard(
+            JSONObject(
+                """{"interfaces":[{"name":"wg0","description":"WG","addresses":["10.0.0.1/24"],"port":"51820","disabled":false,"peer_count":1,"peers":[{"name":"laptop","public_key":"abc","allowed_ips":["10.0.0.2/32"],"address":"203.0.113.5","port":"51820","disabled":false}]}],"total":1}"""
+            )
+        )
+        assertEquals(1, interfaces.size)
+        assertEquals("wg0", interfaces[0].name)
+        assertEquals("203.0.113.5:51820", interfaces[0].peers[0].endpoint)
+        assertEquals("10.0.0.2/32", interfaces[0].peers[0].allowedIps[0])
+
+        val status = VyApi.parseWireGuardStatus(
+            JSONObject(
+                """{"success":true,"data":{"interface":"wg0","peers":{"abc":{"public_key":"abc","latest_handshake":"2 minutes ago","latest_handshake_seconds":120,"transfer_rx":"1.2 MiB","transfer_tx":"3.4 MiB","endpoint":"203.0.113.5:51820"}}}}"""
+            )
+        )
+        assertEquals(1, status.size)
+        assertEquals(120L, status["abc"]!!.handshakeSeconds)
+        assertEquals("3.4 MiB", status["abc"]!!.transferTx)
+    }
+
+    @Test
+    fun parsesDhcpAndFirewall() {
+        val leases = VyApi.parseDhcp(
+            JSONObject(
+                """{"leases":[{"ip_address":"10.0.0.50","mac_address":"aa:bb:cc:dd:ee:ff","state":"active","lease_start":"x","lease_expiration":"y","remaining":"1h","pool":"LAN","hostname":"phone","origin":"local"}],"total":1}"""
+            )
+        )
+        assertEquals(1, leases.size)
+        assertEquals("phone", leases[0].hostname)
+        assertEquals("LAN", leases[0].pool)
+
+        val rules = VyApi.parseFirewall(
+            JSONObject(
+                """{"rules":[{"family":"ipv4","chain":"forward","custom":false,"rule":"10","action":"accept","packets":1234,"bytes":5678}]}"""
+            )
+        )
+        assertEquals(1, rules.size)
+        assertEquals(1234L, rules[0].packets)
+        assertEquals("forward", rules[0].chain)
+    }
 }

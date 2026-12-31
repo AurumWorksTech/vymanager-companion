@@ -37,6 +37,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -72,9 +73,11 @@ import com.aurumworks.vymanager.data.InterfaceCounter
 import com.aurumworks.vymanager.data.PowerStatus
 import com.aurumworks.vymanager.data.SensorReading
 import com.aurumworks.vymanager.data.Site
+import com.aurumworks.vymanager.data.SystemHealth
 import com.aurumworks.vymanager.data.SystemInfo
 import com.aurumworks.vymanager.data.VyInstance
 import com.aurumworks.vymanager.data.VyInterface
+import com.aurumworks.vymanager.data.WireGuardInterface
 import java.util.Locale
 
 @Composable
@@ -279,15 +282,23 @@ private fun MainScreen(
             if (instance == null) {
                 NoInstance(state)
             } else {
-                TabRow(selectedTabIndex = tab) {
+                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Overview") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Interfaces") })
-                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Sensors") })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Health") })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Interfaces") })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("WireGuard") })
+                    Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("DHCP") })
+                    Tab(selected = tab == 5, onClick = { tab = 5 }, text = { Text("Firewall") })
+                    Tab(selected = tab == 6, onClick = { tab = 6 }, text = { Text("Sensors") })
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     when (tab) {
                         0 -> OverviewTab(state)
-                        1 -> InterfacesTab(state)
+                        1 -> HealthTab(state)
+                        2 -> InterfacesTab(state)
+                        3 -> WireGuardTab(state)
+                        4 -> DhcpTab(state)
+                        5 -> FirewallTab(state)
                         else -> SensorsTab(state)
                     }
                 }
@@ -448,6 +459,312 @@ private fun SummaryCard(state: VyUiState) {
             InfoRow("Interfaces", state.interfaces.size.toString())
             InfoRow("Sensor readings", sensors.size.toString())
             sensors.firstOrNull()?.let { InfoRow(it.name, it.value) }
+        }
+    }
+}
+
+@Composable
+private fun HealthTab(state: VyUiState) {
+    val health = state.health
+    if (health == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (state.healthError != null) {
+                Text("Health stream unavailable", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    state.healthError,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Waiting for live health data…",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("System", style = MaterialTheme.typography.titleMedium)
+                    InfoRow("Version", health.version ?: "—")
+                    if (!health.hardwareVendor.isNullOrBlank() || !health.hardwareModel.isNullOrBlank()) {
+                        InfoRow(
+                            "Hardware",
+                            listOfNotNull(health.hardwareVendor, health.hardwareModel).joinToString(" "),
+                        )
+                    }
+                    health.releaseTrain?.let { InfoRow("Release train", it) }
+                    health.uptime?.let { InfoRow("Uptime", it) }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Load average", style = MaterialTheme.typography.titleMedium)
+                    LoadBar("1 min", health.load1)
+                    LoadBar("5 min", health.load5)
+                    LoadBar("15 min", health.load15)
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Memory", style = MaterialTheme.typography.titleMedium)
+                    InfoRow("Used", health.memoryUsed ?: "—")
+                    InfoRow("Free", health.memoryFree ?: "—")
+                    InfoRow("Total", health.memoryTotal ?: "—")
+                }
+            }
+        }
+        if (health.disks.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Disk", style = MaterialTheme.typography.titleMedium)
+                        health.disks.forEach { disk ->
+                            Text(
+                                disk.filesystem,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            LinearProgressIndicator(
+                                progress = { parsePercent(disk.usePercent) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                            )
+                            InfoRow(
+                                "Used",
+                                listOfNotNull(disk.used, disk.size, disk.usePercent).joinToString(" / "),
+                            )
+                            disk.available?.let { InfoRow("Available", it) }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.healthError != null) {
+            item {
+                Text(
+                    state.healthError,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadBar(label: String, value: Double?) {
+    if (value == null) {
+        InfoRow(label, "—")
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        InfoRow(label, String.format(Locale.US, "%.1f%%", value))
+        LinearProgressIndicator(
+            progress = { (value / 100.0).toFloat().coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp),
+        )
+    }
+}
+
+@Composable
+private fun WireGuardTab(state: VyUiState) {
+    if (state.wireGuardError != null) {
+        EmptyState(state.wireGuardError)
+        return
+    }
+    if (state.wireGuard.isEmpty()) {
+        EmptyState("No WireGuard interfaces configured.")
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(state.wireGuard, key = { it.name }) { iface -> WireGuardCard(iface) }
+    }
+}
+
+@Composable
+private fun WireGuardCard(iface: WireGuardInterface) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    iface.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontFamily = FontFamily.Monospace,
+                )
+                StatusChip(if (iface.disabled) "Disabled" else "${iface.peerCount} peers", !iface.disabled)
+            }
+            iface.description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (iface.addresses.isNotEmpty()) {
+                InfoRow("Addresses", iface.addresses.joinToString(", "))
+            }
+            iface.port?.let { InfoRow("Listen port", it) }
+            if (iface.statusError != null) {
+                Text(
+                    "Live peer status unavailable: ${iface.statusError}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (iface.peers.isEmpty()) {
+                Text("No peers configured.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            iface.peers.forEach { peer ->
+                val live = peer.publicKey?.let { iface.livePeers[it] }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(peer.name, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        val seconds = live?.handshakeSeconds
+                        when {
+                            peer.disabled -> StatusChip("Disabled", false)
+                            seconds != null && seconds <= 180 -> StatusChip("Online", true)
+                            live != null -> StatusChip("Stale", false)
+                        }
+                    }
+                    peer.description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (peer.allowedIps.isNotEmpty()) {
+                        InfoRow("Allowed IPs", peer.allowedIps.joinToString(", "))
+                    }
+                    (live?.endpoint ?: peer.endpoint)?.let { InfoRow("Endpoint", it) }
+                    live?.latestHandshake?.let { InfoRow("Handshake", it) }
+                    live?.transferRx?.let { InfoRow("RX", it) }
+                    live?.transferTx?.let { InfoRow("TX", it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DhcpTab(state: VyUiState) {
+    if (state.dhcpError != null) {
+        EmptyState(state.dhcpError)
+        return
+    }
+    if (state.dhcpLeases.isEmpty()) {
+        EmptyState("No active DHCP leases.")
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(state.dhcpLeases, key = { it.ipAddress }) { lease -> DhcpLeaseCard(lease) }
+    }
+}
+
+@Composable
+private fun DhcpLeaseCard(lease: com.aurumworks.vymanager.data.DhcpLease) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    lease.hostname ?: lease.ipAddress,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (lease.state.isNotBlank()) {
+                    StatusChip(lease.state, lease.state.equals("active", ignoreCase = true))
+                }
+            }
+            if (lease.hostname != null) InfoRow("IP", lease.ipAddress)
+            InfoRow("MAC", lease.macAddress.ifBlank { "—" })
+            lease.pool?.let { InfoRow("Pool", it) }
+            lease.remaining?.let { InfoRow("Remaining", it) }
+            lease.leaseExpiration?.let { InfoRow("Expires", it) }
+        }
+    }
+}
+
+@Composable
+private fun FirewallTab(state: VyUiState) {
+    if (state.firewallError != null) {
+        EmptyState(state.firewallError)
+        return
+    }
+    val rules = remember(state.firewallRules) {
+        state.firewallRules.sortedByDescending { it.packets }.take(50)
+    }
+    if (rules.isEmpty()) {
+        EmptyState("No firewall counters returned.")
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(rules, key = { "${it.family}-${it.chain}-${it.rule}-${it.action}" }) { rule ->
+            FirewallRuleCard(rule)
+        }
+    }
+}
+
+@Composable
+private fun FirewallRuleCard(rule: com.aurumworks.vymanager.data.FirewallRuleCounter) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${rule.family} ${rule.chain}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (rule.action.isNotBlank()) StatusChip(rule.action, rule.action.equals("accept", true))
+            }
+            Text("Rule ${rule.rule}", fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+            InfoRow("Packets", formatCount(rule.packets))
+            InfoRow("Bytes", formatBytes(rule.bytes))
         }
     }
 }
@@ -645,6 +962,13 @@ private fun formatBytes(bytes: Long): String {
         index++
     }
     return String.format(Locale.US, "%.1f %s", value, units[index])
+}
+
+private fun formatCount(value: Long): String = String.format(Locale.US, "%,d", value)
+
+private fun parsePercent(value: String?): Float {
+    val number = value?.removeSuffix("%")?.trim()?.toFloatOrNull() ?: return 0f
+    return (number / 100f).coerceIn(0f, 1f)
 }
 
 private fun formatTime(value: String?): String {

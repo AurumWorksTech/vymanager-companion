@@ -3,16 +3,21 @@ package com.aurumworks.vymanager
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.aurumworks.vymanager.data.DhcpLease
+import com.aurumworks.vymanager.data.FirewallRuleCounter
 import com.aurumworks.vymanager.data.HardwareSensor
 import com.aurumworks.vymanager.data.InterfaceCounter
 import com.aurumworks.vymanager.data.PowerStatus
 import com.aurumworks.vymanager.data.SensorReading
 import com.aurumworks.vymanager.data.Site
+import com.aurumworks.vymanager.data.SystemHealth
 import com.aurumworks.vymanager.data.SystemInfo
 import com.aurumworks.vymanager.data.VyApi
 import com.aurumworks.vymanager.data.VyApiException
 import com.aurumworks.vymanager.data.VyInstance
 import com.aurumworks.vymanager.data.VyInterface
+import com.aurumworks.vymanager.data.WireGuardInterface
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -21,8 +26,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import org.json.JSONObject
 
 data class VyUiState(
     val configured: Boolean = false,
@@ -39,6 +47,14 @@ data class VyUiState(
     val counters: Map<String, InterfaceCounter> = emptyMap(),
     val sensors: SensorReading? = null,
     val power: PowerStatus? = null,
+    val health: SystemHealth? = null,
+    val healthError: String? = null,
+    val wireGuard: List<WireGuardInterface> = emptyList(),
+    val wireGuardError: String? = null,
+    val dhcpLeases: List<DhcpLease> = emptyList(),
+    val dhcpError: String? = null,
+    val firewallRules: List<FirewallRuleCounter> = emptyList(),
+    val firewallError: String? = null,
     val cleartextWarning: Boolean = false,
 )
 
@@ -49,6 +65,9 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
 
     private var api: VyApi? = null
     private var loadJob: Job? = null
+    private var healthJob: Job? = null
+    private var healthCall: Call? = null
+    private var healthInstanceId: String? = null
 
     init {
         val url = store.serverUrl
@@ -140,9 +159,18 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
                 counters = emptyMap(),
                 sensors = null,
                 power = null,
+                health = null,
+                healthError = null,
+                wireGuard = emptyList(),
+                wireGuardError = null,
+                dhcpLeases = emptyList(),
+                dhcpError = null,
+                firewallRules = emptyList(),
+                firewallError = null,
                 error = null,
             )
         }
+        cancelHealth()
         loadInstances(site)
     }
 
@@ -176,9 +204,18 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
                 counters = emptyMap(),
                 sensors = null,
                 power = null,
+                health = null,
+                healthError = null,
+                wireGuard = emptyList(),
+                wireGuardError = null,
+                dhcpLeases = emptyList(),
+                dhcpError = null,
+                firewallRules = emptyList(),
+                firewallError = null,
                 error = null,
             )
         }
+        cancelHealth()
         loadDashboard(instance)
     }
 
@@ -200,12 +237,18 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
                         val counters = async { runCatching { currentApi.interfaceCounters(instance.id) } }
                         val sensors = async { runCatching { currentApi.sensors(instance.id) } }
                         val power = async { runCatching { currentApi.powerStatus(instance.id) } }
+                        val wg = async { runCatching { currentApi.wireGuard(instance.id) } }
+                        val dhcp = async { runCatching { currentApi.dhcpLeases(instance.id) } }
+                        val firewall = async { runCatching { currentApi.firewallStatistics(instance.id) } }
                         DashboardData(
                             info = info.await(),
                             interfaces = ifaces.await(),
                             counters = counters.await(),
                             sensors = sensors.await(),
                             power = power.await(),
+                            wireGuard = wg.await(),
+                            dhcp = dhcp.await(),
+                            firewall = firewall.await(),
                         )
                     }
                 }
@@ -224,10 +267,82 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
                             error = data.sensors.exceptionOrNull()?.let(::friendly),
                         ),
                         power = data.power.getOrNull(),
+                        wireGuard = data.wireGuard.getOrNull() ?: emptyList(),
+                        wireGuardError = data.wireGuard.exceptionOrNull()?.let(::friendly),
+                        dhcpLeases = data.dhcp.getOrNull() ?: emptyList(),
+                        dhcpError = data.dhcp.exceptionOrNull()?.let(::friendly),
+                        firewallRules = data.firewall.getOrNull() ?: emptyList(),
+                        firewallError = data.firewall.exceptionOrNull()?.let(::friendly),
                     )
                 }
+                startHealthStream(instance.id)
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = friendly(e)) }
+            }
+        }
+    }
+
+    private fun cancelHealth() {
+        healthCall?.cancel()
+        healthCall = null
+        healthJob?.cancel()
+        healthJob = null
+        healthInstanceId = null
+    }
+
+    private fun startHealthStream(instanceId: String) {
+        if (healthInstanceId == instanceId && healthJob?.isActive == true) return
+        healthCall?.cancel()
+        healthJob?.cancel()
+        val currentApi = api ?: return
+        healthInstanceId = instanceId
+        healthJob = viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(healthError = null) }
+            try {
+                val call = currentApi.healthStream(instanceId)
+                healthCall = call
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        _state.update { it.copy(healthError = "Health stream unavailable (HTTP ${response.code})") }
+                        return@launch
+                    }
+                    val source = response.body?.source() ?: return@launch
+                    var event = ""
+                    val data = StringBuilder()
+                    while (isActive) {
+                        val line = source.readUtf8Line() ?: break
+                        when {
+                            line.startsWith("event:") -> event = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                val part = line.removePrefix("data:").trim()
+                                if (data.isNotEmpty()) data.append('\n')
+                                data.append(part)
+                            }
+                            line.isBlank() -> {
+                                if (data.isNotEmpty()) {
+                                    val payload = data.toString()
+                                    if (event == "system-info") {
+                                        runCatching { VyApi.parseHealth(JSONObject(payload)) }
+                                            .onSuccess { health ->
+                                                _state.update { it.copy(health = health, healthError = null) }
+                                            }
+                                    }
+                                    data.clear()
+                                    event = ""
+                                }
+                            }
+                        }
+                    }
+                    if (isActive) {
+                        _state.update { it.copy(healthError = "Health stream disconnected") }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isActive) {
+                    _state.update { it.copy(healthError = friendly(e)) }
+                }
             }
         }
     }
@@ -236,6 +351,7 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
         store.clear()
         api = null
         loadJob?.cancel()
+        cancelHealth()
         _state.value = VyUiState()
     }
 
@@ -250,5 +366,8 @@ class VyViewModel(application: Application) : AndroidViewModel(application) {
         val counters: Result<List<InterfaceCounter>>,
         val sensors: Result<SensorReading>,
         val power: Result<PowerStatus>,
+        val wireGuard: Result<List<WireGuardInterface>>,
+        val dhcp: Result<List<DhcpLease>>,
+        val firewall: Result<List<FirewallRuleCounter>>,
     )
 }
